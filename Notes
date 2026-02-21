@@ -1,0 +1,332 @@
+# CLAUDE.md — Learna (Pocket AI Spaces)
+
+## Mission
+
+Rebuild **Learna** from scratch as a clean, crash-free iOS app targeting **iOS 26 / Xcode 26**. The app uses Apple's **Foundation Models framework** for on-device AI. It must build with zero warnings, follow Apple Human Interface Guidelines (2025), and be ready for App Store submission.
+
+**Do NOT carry over any old code. Start fresh. Every file must compile.**
+
+---
+
+## What This App Is
+
+Learna is a private, on-device AI learning companion. Users pick a "Space" (Study, Write, Think, Explain, Code, Create) and chat with Apple's on-device foundation model. Everything runs locally — no API keys, no cloud, no internet required. Free AI inference via Apple Intelligence.
+
+**Core loop:** User opens Space → types or speaks a question → Foundation Models responds on-device → conversation persists locally.
+
+---
+
+## Technical Requirements
+
+### Platform & SDK
+- **Deployment target:** iOS 26.0
+- **SDK:** iOS 26 (Xcode 26)
+- **Swift version:** Swift 6 (strict concurrency)
+- **Architecture:** SwiftUI-only (no UIKit wrappers unless absolutely necessary)
+- **Minimum device:** Any Apple Intelligence-compatible iPhone (iPhone 15 Pro+, all iPhone 16+)
+
+### Apple Foundation Models Framework
+```swift
+import FoundationModels
+```
+
+**Key APIs to use:**
+- `SystemLanguageModel.default` — access the on-device 3B parameter model
+- `LanguageModelSession()` — create a session for conversation
+- `session.respond(to:)` — single-turn response
+- `session.streamResponse(to:)` — streaming response (USE THIS for chat UX)
+- `SystemLanguageModel.Availability` — check if model is available before use
+- `@Generable` macro — for structured output (quiz generation, categorization)
+- `@Guide` macro — for constraining model output format
+
+**Critical rules:**
+1. ALWAYS check model availability before creating a session:
+   ```swift
+   let availability = SystemLanguageModel.default.availability
+   switch availability {
+   case .available:
+       // proceed
+   case .unavailable(let reason):
+       // show user-friendly message
+   @unknown default:
+       break
+   }
+   ```
+2. Use `streamResponse(to:)` for ALL chat interactions — never block UI waiting for full response
+3. Wrap all model calls in `do/catch` — the model can throw `LanguageModelSession.GenerationError`
+4. Foundation Models has NO world knowledge and NO advanced reasoning — it specializes in language understanding, structured output, and tool calling. Set system prompts accordingly.
+5. Do NOT pass user messages directly — sanitize input and set clear instructions via the session's system prompt
+6. The model works offline. Do not add any networking code for AI features.
+
+**Example streaming pattern:**
+```swift
+func sendMessage(_ text: String) async {
+    let session = LanguageModelSession()
+    // Configure with a system instruction relevant to the Space
+    do {
+        let stream = session.streamResponse(to: text)
+        for try await partial in stream {
+            // Update UI with partial.content
+            await MainActor.run {
+                self.streamingText = partial.content
+            }
+        }
+    } catch {
+        // Handle gracefully — show error in chat, don't crash
+    }
+}
+```
+
+### Data Persistence
+- Use **SwiftData** for conversation history and Space configuration (NOT UserDefaults, NOT Core Data)
+- `@Model` classes for: `Space`, `Message`, `Conversation`
+- Every message saves immediately after creation
+- Conversations reload when Space is reopened
+
+### No Third-Party Dependencies
+- Zero SPM packages. Apple frameworks only.
+- `FoundationModels` for AI
+- `SwiftData` for persistence
+- `Speech` + `AVFoundation` for voice input
+- `SwiftUI` for all UI
+
+---
+
+## App Architecture
+
+```
+Learna/
+├── LearnaApp.swift              # @main entry, SwiftData container setup
+├── Models/
+│   ├── Space.swift              # @Model: name, icon, systemPrompt, samplePrompts
+│   ├── Conversation.swift       # @Model: messages, space, createdAt
+│   └── Message.swift            # @Model: content, role, timestamp
+├── ViewModels/
+│   ├── ChatEngine.swift         # @Observable: manages LanguageModelSession, streaming
+│   └── SpacesStore.swift        # @Observable: CRUD for custom spaces
+├── Views/
+│   ├── HomeView.swift           # Grid of Spaces
+│   ├── ChatView.swift           # Main chat interface
+│   ├── MessageBubble.swift      # Single message with markdown, timestamp, context menu
+│   ├── WelcomeCard.swift        # Shown when conversation is empty
+│   └── Components/
+│       ├── VoiceInputButton.swift
+│       └── MarkdownText.swift   # AttributedString markdown rendering
+├── Utilities/
+│   ├── SpeechRecognizer.swift   # Speech framework wrapper
+│   └── HapticManager.swift      # Centralized haptics
+├── Info.plist
+└── Assets.xcassets/
+    └── AppIcon.appiconset/      # 1024x1024 icon
+```
+
+**Rules:**
+- One responsibility per file
+- All state management via `@Observable` (NOT ObservableObject/ObservedObject — use iOS 17+ Observation framework)
+- All async work via structured concurrency (`async/await`, `Task {}`)
+- NO Combine, NO publishers, NO NotificationCenter for state
+- NO force unwraps (`!`) anywhere
+- NO `try!` or `as!` anywhere
+- ALL optionals handled with `guard let`, `if let`, or nil coalescing
+
+---
+
+## Features (Priority Order)
+
+### P0 — Must Work or App is Broken
+1. **Space selection** — Home screen grid, tap to open chat
+2. **Chat with Foundation Models** — Streaming responses, proper error handling
+3. **Message display** — User/assistant bubbles, scroll to bottom on new message
+4. **Conversation persistence** — SwiftData, survives app restart
+5. **AI availability check** — Graceful fallback if Apple Intelligence is off
+
+### P1 — Core Experience
+6. **Markdown rendering** — Bold, italic, code, lists in assistant responses
+7. **System prompts per Space** — Each Space configures the AI differently
+8. **Sample prompts** — Welcome card with tappable starter questions per Space
+9. **New chat / reset** — Clear conversation, start fresh
+10. **Haptic feedback** — On send, copy, reset, voice toggle
+
+### P2 — Polish
+11. **Voice input** — Microphone button, Speech framework, real-time transcription
+12. **Copy message** — Long-press context menu
+13. **Regenerate last response** — Long-press context menu on last AI message
+14. **Share/export conversation** — ShareLink with formatted text
+15. **Timestamps** — Relative time on each message
+16. **Word count** — Toolbar indicator
+17. **Keyboard shortcuts** — ⌘+Return to send, ⌘+N for new chat
+
+---
+
+## Default Spaces
+
+```swift
+static let defaults: [SpaceConfig] = [
+    SpaceConfig(
+        name: "Study",
+        icon: "book.fill",
+        color: .blue,
+        systemPrompt: "You are a study tutor. Help the user learn by explaining concepts clearly, asking follow-up questions, and generating practice problems. Be encouraging but accurate.",
+        samplePrompts: [
+            "Explain photosynthesis simply",
+            "Quiz me on world capitals",
+            "Help me understand calculus"
+        ]
+    ),
+    SpaceConfig(
+        name: "Write",
+        icon: "pencil.line",
+        color: .purple,
+        systemPrompt: "You are a writing assistant. Help with drafting, editing, brainstorming, and improving written content. Focus on clarity and style.",
+        samplePrompts: [
+            "Help me write a cover letter",
+            "Improve this paragraph",
+            "Brainstorm blog post ideas"
+        ]
+    ),
+    SpaceConfig(
+        name: "Think",
+        icon: "brain.head.profile",
+        color: .orange,
+        systemPrompt: "You are a thinking partner. Help the user reason through problems, weigh tradeoffs, and structure their thoughts. Ask clarifying questions.",
+        samplePrompts: [
+            "Help me make a decision",
+            "What are the tradeoffs of...",
+            "Walk me through this problem"
+        ]
+    ),
+    SpaceConfig(
+        name: "Explain",
+        icon: "lightbulb.fill",
+        color: .yellow,
+        systemPrompt: "You are an explainer. Break down complex topics into simple, clear language. Use analogies and examples. Adjust depth to the user's level.",
+        samplePrompts: [
+            "Explain quantum computing simply",
+            "What is machine learning?",
+            "How does the internet work?"
+        ]
+    ),
+    SpaceConfig(
+        name: "Code",
+        icon: "chevron.left.forwardslash.chevron.right",
+        color: .green,
+        systemPrompt: "You are a coding assistant. Help with writing, debugging, and explaining code. Be precise about syntax and best practices. Show code examples.",
+        samplePrompts: [
+            "Write a Python function for...",
+            "Debug this code snippet",
+            "Explain this error message"
+        ]
+    ),
+    SpaceConfig(
+        name: "Create",
+        icon: "paintbrush.fill",
+        color: .pink,
+        systemPrompt: "You are a creative assistant. Help with brainstorming, ideation, storytelling, and creative projects. Be imaginative but practical.",
+        samplePrompts: [
+            "Give me a story idea",
+            "Help me name my project",
+            "Design a creative concept for..."
+        ]
+    )
+]
+```
+
+---
+
+## Apple HIG 2025 Compliance
+
+### Design System
+- Use **Liquid Glass** material where appropriate (toolbars, navigation bars) — this is the iOS 26 design language
+- Use SF Symbols exclusively for icons (no custom icon images)
+- Use system semantic colors: `.primary`, `.secondary`, `.tertiarySystemBackground`
+- Support Dynamic Type — never hardcode font sizes, use `.font(.body)`, `.font(.headline)`, etc.
+- Support Dark Mode — test both appearances, never hardcode colors
+- Minimum tap target: 44x44pt
+- Use `NavigationStack` (NOT NavigationView — deprecated)
+- Use `.navigationTitle()` and `.toolbar {}` for standard chrome
+
+### Accessibility
+- Every interactive element needs an accessibility label
+- VoiceOver must be able to navigate the entire app
+- Support Bold Text, Reduce Motion, Increase Contrast
+- Test with Accessibility Inspector in Xcode
+
+### Layout
+- Use `LazyVStack` for message lists (NOT `List` — we need custom styling)
+- Use `ScrollViewReader` to scroll to latest message
+- Respect safe areas — especially bottom for input bar
+- Support all iPhone sizes (SE through Pro Max)
+- Support landscape orientation
+
+---
+
+## App Store Submission Checklist
+
+When the app is feature-complete, help me prepare these assets:
+
+### Required
+- [ ] App icon: 1024x1024 PNG (single layer, no transparency, no rounded corners — Apple adds them)
+- [ ] Screenshots: 6.9-inch iPhone (1320 x 2868 px) — minimum 1, ideally 4-6 showing key features
+- [ ] App name: "Learna" (30 char max)
+- [ ] Subtitle: "Private AI Learning Spaces" (30 char max)
+- [ ] Description: 4000 char max, front-load the value proposition
+- [ ] Keywords: 100 char max, comma-separated
+- [ ] Privacy policy URL
+- [ ] Support URL
+- [ ] Category: Education
+- [ ] Age rating: 4+ (no objectionable content)
+- [ ] Copyright: "© 2026 PARCRI Real Intelligence"
+
+### Technical
+- [ ] Bundle ID: `com.parcri.learna`
+- [ ] Version: 1.0.0
+- [ ] Build number: 1
+- [ ] iOS 26 SDK
+- [ ] No encryption (ITSAppUsesNonExemptEncryption = NO)
+- [ ] App Privacy: No data collected (everything is on-device)
+- [ ] Demo account: Not needed (no login)
+
+### Info.plist Keys Required
+```xml
+<key>NSSpeechRecognitionUsageDescription</key>
+<string>Learna uses speech recognition for voice input so you can speak your questions.</string>
+<key>NSMicrophoneUsageDescription</key>
+<string>Learna needs microphone access for voice input.</string>
+```
+
+---
+
+## Anti-Patterns — DO NOT DO THESE
+
+1. **DO NOT** use `ObservableObject` / `@Published` / `@ObservedObject` — use `@Observable` macro (Observation framework, iOS 17+)
+2. **DO NOT** use `NavigationView` — use `NavigationStack`
+3. **DO NOT** use `UIHostingController` or UIKit bridging
+4. **DO NOT** use `UserDefaults` for conversation data — use SwiftData
+5. **DO NOT** use `Combine` — use `async/await` and structured concurrency
+6. **DO NOT** use `AnyView` type erasure — use `@ViewBuilder` and concrete types
+7. **DO NOT** use `force unwrap (!)` or `try!` — handle all optionals and errors
+8. **DO NOT** hardcode colors or font sizes — use semantic system values
+9. **DO NOT** put business logic in Views — Views are declarative layout only, logic goes in `@Observable` classes
+10. **DO NOT** use `onAppear` for one-time setup — use `.task {}` modifier for async work
+11. **DO NOT** assume Foundation Models is available — always check availability first
+12. **DO NOT** use `List` for the chat message view — use `ScrollView` + `LazyVStack` for full control
+13. **DO NOT** create any networking layer for AI — Foundation Models is on-device only
+
+---
+
+## Build Verification
+
+After generating each file, verify:
+1. `xcodebuild -project Learna.xcodeproj -scheme Learna -sdk iphonesimulator build` passes with zero errors
+2. No warnings (treat warnings as errors)
+3. Run on simulator — app launches, Spaces grid appears
+4. If Foundation Models unavailable in simulator, the app shows a clear message (not a crash)
+
+---
+
+## Author
+
+Jared Lewis  
+PARCRI Real Intelligence  
+Houston, TX  
+jlew@parcri.net
